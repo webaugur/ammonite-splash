@@ -384,6 +384,16 @@ mod tests {
         }
     }
     #[test]
+    fn backward_seek_via_checkpoints_matches_forward_decode() {
+        let fs = frames(48, 20, 40, false);
+        let mut e = Encoder::new(48, 20, 7, true);
+        for f in &fs { e.push(f).unwrap(); }
+        let pk = Packed::parse(e.finish()).unwrap();
+        let fwd: Vec<Vec<u8>> = (0..40).map(|i| pk.frame_rgba(i).unwrap()).collect();
+        for i in (0..40).rev() { assert_eq!(pk.frame_rgba(i).unwrap(), fwd[i], "backward frame {i}"); }
+        for i in [39, 3, 20, 19, 0, 36, 7, 7, 12] { assert_eq!(pk.frame_rgba(i).unwrap(), fwd[i], "random frame {i}"); }
+    }
+    #[test]
     fn packed_round_trip_sequential_and_random() {
         let (w, h) = (64, 36);
         for (alpha, opaque) in [(true, false), (false, true)] {
