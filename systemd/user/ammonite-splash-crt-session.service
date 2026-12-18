@@ -1,0 +1,17 @@
+[Unit]
+Description=Ammonite CRT power-off inside the desktop session (collapse the live screen to black at PrepareForShutdown, before Wayland exits)
+Documentation=file:///usr/share/doc/ammonite-splash/README.md
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionKernelCommandLine=splash
+ConditionKernelCommandLine=!ammonite-splash=0
+ConditionEnvironment=WAYLAND_DISPLAY
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/ammonite-splash/ammonite-splash-crt-session
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

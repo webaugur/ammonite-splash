@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 pub const SHUTDOWN_DIR: &str = "/usr/share/ammonite-splash/shutdown";
 pub const SOUND_NAME: &str = "crt-off.wav";
 pub const FRAME_NAME: &str = "shutdown-desktop.png";
+/// Written by ammonite-splash-crt-session once it has collapsed the live desktop to black.
+pub const SESSION_CRT_DONE: &str = "/run/ammonite-crt/done";
 /// fd number the DRM device has in the holder process.
 pub const HOLD_FD: i32 = 100;
 
@@ -114,6 +116,11 @@ pub fn run(o: Opts) -> Result<(), String> {
     if !o.force && !system_stopping() {
         return Err("the system is not shutting down; not touching the display (use --force on a free VT to test)".into());
     }
+    // 0.1.13: the session CRT (ammonite-splash-crt-session, started at logind PrepareForShutdown while the
+    // desktop was still on screen) already collapsed the live screen to black. Do not replay the collapse
+    // here in text mode: keep that black, then DPMS off and hold DRM master as before.
+    let session_crt = Path::new(SESSION_CRT_DONE).exists();
+    if session_crt { log!("session CRT already played before the compositor exited; keeping black (no second collapse)"); }
     let t0 = Instant::now();
     if o.silence {
         quiet_console();
@@ -124,8 +131,9 @@ pub fn run(o: Opts) -> Result<(), String> {
     let mut out = drm::DrmOutput::open(o.drm_device.as_deref(), Duration::from_secs(1))?;
     let (w, h) = out.size();
     let captured = out.capture_scanout();
-    let (pic, src) = picture(captured, o.frame.as_deref(), w, h);
-    let snd = o.sound.clone().filter(|p| p.is_file()).map(|p| chime::play_now(p, o.alsa.clone()));
+    let (pic, src) = if session_crt { (crt::Picture::from_xrgb(&vec![0; (w * h) as usize], w, h), "black (session CRT already played)") }
+        else { picture(captured, o.frame.as_deref(), w, h) };
+    let snd = if session_crt { None } else { o.sound.clone().filter(|p| p.is_file()).map(|p| chime::play_now(p, o.alsa.clone())) };
     if let Some(s) = &snd {
         // Start the picture the moment the first samples go out (cards are already probed at shutdown).
         let t = Instant::now();

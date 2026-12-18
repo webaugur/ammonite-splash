@@ -24,6 +24,8 @@ pub const KIND_KEY: u8 = 0;
 pub const KIND_DELTA: u8 = 1;
 pub const FLAG_OPAQUE: u32 = 1;
 const OPAQUE_BLACK: u32 = 0xff00_0000;
+/// 0.1.13: keep a decoded checkpoint every this many frames (backward seeks in the ping-pong loop).
+pub const CKPT_STRIDE: usize = 6;
 
 #[derive(Debug, Clone, Copy)]
 struct Entry { off: u32, len: u32, codec: u8, kind: u8 }
@@ -38,6 +40,10 @@ pub struct Packed {
     index: Vec<Entry>,
     /// Last decoded frame (index, RGBA words) so sequential playback only applies one delta.
     state: Mutex<(Option<usize>, Vec<u32>)>,
+    /// 0.1.13: decoded frames kept every CKPT_STRIDE frames (deflated RGBA words), filled as frames are
+    /// decoded going forward. A backward seek (the ping-pong wait loop of 0.1.12 runs hundreds of frames
+    /// backwards) restarts from the nearest checkpoint instead of the key frame up to 100 frames back.
+    checkpoints: Mutex<std::collections::HashMap<usize, Vec<u8>>>,
 }
 
 impl std::fmt::Debug for Packed {
@@ -255,7 +261,7 @@ impl Packed {
             index.push(e);
         }
         data.drain(..base);
-        Ok(Packed { w, h, keyint, flags, data, index, state: Mutex::new((None, Vec::new())) })
+        Ok(Packed { w, h, keyint, flags, data, index, state: Mutex::new((None, Vec::new())), checkpoints: Mutex::new(std::collections::HashMap::new()) })
     }
 
     pub fn len(&self) -> usize { self.index.len() }
@@ -279,6 +285,30 @@ impl Packed {
     /// Nearest key frame at or before i.
     fn key_before(&self, i: usize) -> usize { (0..=i).rev().find(|&k| self.index[k].kind == KIND_KEY).unwrap_or(0) }
 
+    fn checkpoint_store(&self, i: usize, buf: &[u32]) {
+        if i % CKPT_STRIDE != 0 { return; }
+        let mut ck = self.checkpoints.lock().unwrap();
+        if ck.contains_key(&i) { return; }
+        let mut raw = Vec::with_capacity(buf.len() * 4);
+        for w in buf { raw.extend_from_slice(&w.to_le_bytes()); }
+        let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+        if enc.write_all(&raw).is_ok() {
+            if let Ok(z) = enc.finish() { ck.insert(i, z); }
+        }
+    }
+
+    /// Checkpoint at the stride boundary at or before idx, if stored and strictly after frame "after".
+    fn checkpoint_before(&self, idx: usize, after: Option<usize>) -> Option<(usize, Vec<u32>)> {
+        let c = idx - idx % CKPT_STRIDE;
+        if let Some(af) = after { if c <= af { return None; } }
+        let ck = self.checkpoints.lock().unwrap();
+        let z = ck.get(&c)?;
+        let mut raw = Vec::new();
+        flate2::read::ZlibDecoder::new(&z[..]).read_to_end(&mut raw).ok()?;
+        if raw.len() != self.w as usize * self.h as usize * 4 { return None; }
+        Some((c, raw.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()))
+    }
+
     /// Decode frame idx as RGBA words (sequential access applies a single delta).
     pub fn frame_words(&self, idx: usize) -> Result<Vec<u32>, String> {
         if idx >= self.len() { return Err(format!("frame {idx} out of range ({} frames)", self.len())); }
@@ -286,14 +316,28 @@ impl Packed {
         let px = self.w as usize * self.h as usize;
         if st.1.len() != px { st.1 = vec![0; px]; st.0 = None; }
         let key = self.key_before(idx);
-        let start = match st.0 { Some(c) if c == idx => return Ok(st.1.clone()), Some(c) if c < idx && c >= key => c + 1, _ => key };
-        let mut scratch = Vec::new();
-        let (cur, buf) = &mut *st;
-        for i in start..=idx {
-            if let Err(e) = self.apply(i, buf, &mut scratch) { *cur = None; return Err(e); }
+        let prev = st.0;
+        let mut start = match prev { Some(c) if c == idx => return Ok(st.1.clone()), Some(c) if c < idx && c >= key => c + 1, _ => key };
+        // Backward seek (or a restart from the key frame): use a stored checkpoint nearer to idx.
+        let backward = matches!(prev, Some(c) if c > idx);
+        if backward || start == key {
+            let floor = if backward { None } else if key > 0 { Some(key - 1) } else { None };
+            if let Some((c, words)) = self.checkpoint_before(idx, floor) {
+                st.1 = words;
+                if c == idx { st.0 = Some(idx); return Ok(st.1.clone()); }
+                start = c + 1;
+            }
         }
-        *cur = Some(idx);
-        Ok(buf.clone())
+        let mut scratch = Vec::new();
+        for i in start..=idx {
+            {
+                let (cur, buf) = &mut *st;
+                if let Err(e) = self.apply(i, buf, &mut scratch) { *cur = None; return Err(e); }
+            }
+            self.checkpoint_store(i, &st.1);
+        }
+        st.0 = Some(idx);
+        Ok(st.1.clone())
     }
 
     pub fn frame_rgba(&self, idx: usize) -> Result<Vec<u8>, String> { self.frame_words(idx).map(|w| words_to_rgba(&w)) }
