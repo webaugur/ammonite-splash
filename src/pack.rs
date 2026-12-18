@@ -383,6 +383,26 @@ mod tests {
             assert!(apply_frame(&key, &mut vec![0u32; 10], opaque).is_err());
         }
     }
+    /// Manual timing on the shipped theme: AMMONITE_BENCH_THEME=DIR cargo test --release -- --ignored --nocapture pingpong_timing
+    #[test]
+    #[ignore]
+    fn pingpong_timing() {
+        let Ok(dir) = std::env::var("AMMONITE_BENCH_THEME") else { return };
+        let th = crate::theme::Theme::load(std::path::Path::new(&dir)).unwrap();
+        let pk = th.packed.as_ref().unwrap();
+        let seq: Vec<usize> = (0..pk.len()).chain((th.loop_begin()..pk.len() - 1).rev()).collect();
+        let t = std::time::Instant::now();
+        for i in &seq { pk.frame_words(*i).unwrap(); }
+        let all = t.elapsed().as_secs_f64() * 1000.0;
+        let t = std::time::Instant::now();
+        for i in seq.iter().skip(pk.len()) { pk.frame_words(*i).unwrap(); }
+        let back = t.elapsed().as_secs_f64() * 1000.0;
+        let n = seq.len() - pk.len();
+        let ck = pk.checkpoints.lock().unwrap();
+        let bytes: usize = ck.values().map(|v| v.len()).sum();
+        println!("pingpong_timing: {} frames, forward+backward {:.2} ms/frame; backward pass {:.2} ms/frame over {n} frames; checkpoints {} ({:.1} MiB)",
+            pk.len(), all / seq.len() as f64, back / n as f64, ck.len(), bytes as f64 / 1048576.0);
+    }
     #[test]
     fn backward_seek_via_checkpoints_matches_forward_decode() {
         let fs = frames(48, 20, 40, false);
