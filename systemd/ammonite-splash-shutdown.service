@@ -1,0 +1,25 @@
+[Unit]
+Description=Ammonite CRT power-off (vertical collapse + sound, then display DPMS off; no shutdown text)
+Documentation=file:///usr/share/doc/ammonite-splash/README.md
+DefaultDependencies=no
+# Start-at-shutdown unit: a start job ordered After= units that are stopping runs once they have stopped,
+# so the display manager, the user sessions (gnome-shell holds DRM master) and the ALSA state save are done.
+Wants=ammonite-splash-shutdown-quiet.service
+After=display-manager.service gdm.service gdm3.service greetd.service sddm.service lightdm.service
+After=user.slice systemd-user-sessions.service alsa-restore.service alsa-state.service ammonite-splash.service
+Before=systemd-poweroff.service systemd-reboot.service systemd-halt.service systemd-kexec.service final.target
+ConditionKernelCommandLine=splash
+ConditionKernelCommandLine=!ammonite-splash=0
+ConditionPathExists=!/run/plymouth/pid
+
+[Service]
+Type=oneshot
+# The @ammonite-splash holder (keeps the display dark) stays in this cgroup until power-off.
+RemainAfterExit=yes
+EnvironmentFile=-/etc/default/ammonite-splash
+ExecStart=-/usr/bin/ammonite-splash --shutdown
+# Can never hold up shutdown by more than this.
+TimeoutStartSec=5s
+
+[Install]
+WantedBy=poweroff.target reboot.target halt.target kexec.target

@@ -1,0 +1,13 @@
+[Unit]
+Description=Terminate the Ammonite boot splash
+After=ammonite-splash.service ammonite-splash-deactivate.service display-manager.service systemd-user-sessions.service rc-local.service
+Before=getty@tty1.service
+ConditionPathExists=/run/ammonite-splash.sock
+
+[Service]
+Type=oneshot
+# After a deactivate the splash waits (--quit-wait, 5 s) for the compositor's first frame before it exits.
+ExecStart=-/usr/bin/ammonite-splash ctl quit
+
+[Install]
+WantedBy=multi-user.target graphical.target

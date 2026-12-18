@@ -1,0 +1,14 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: ammonite-splash
+
+Files: *
+Copyright: 2026 David L Norris <dave@webaugur.com>
+License: see https://github.com/webaugur/ammonite
+
+Files: usr/share/ammonite-splash/themes/default/frames/*
+Copyright: 2026 David L Norris (Ammonite OS wizard animation, made by Imogene for David)
+License: same as above
+
+Files: usr/share/ammonite-splash/themes/default/chime.wav
+Copyright: Qvantor, "Low Gong Hit", Freesound #879271 https://freesound.org/s/879271/
+License: CC0-1.0

@@ -1,0 +1,37 @@
+# ammonite-splash settings (read by the systemd units and the initramfs hook)
+#
+# Theme under /usr/share/ammonite-splash/themes/ (or an absolute directory).
+AMMONITE_SPLASH_THEME=default
+#
+# Start the splash inside the initramfs (earliest possible frame). Works with dracut (module
+# 90ammonite-splash) and initramfs-tools (hook). Easiest: run IndianaDell's
+# scripts/system/enable-ammonite-splash-initramfs.sh. After changing by hand:
+#   sudo update-initramfs -u
+AMMONITE_SPLASH_INITRAMFS=no
+#
+# Extra kernel modules for the initramfs (simpledrm is built in on Ubuntu kernels):
+#   e.g. AMMONITE_SPLASH_DRM_MODULES="i915"   AMMONITE_SPLASH_SOUND_MODULES="snd-hda-intel"
+AMMONITE_SPLASH_DRM_MODULES=""
+AMMONITE_SPLASH_SOUND_MODULES=""
+#
+# Also put common sound drivers in the initrd (HDA + codecs, USB audio, VM audio; ~1-2 MB) so the
+# chime plays from the initrd: yes/no
+AMMONITE_SPLASH_SOUND_COMMON=yes
+#
+# Play the boot chime on one ALSA device only (e.g. plughw:CARD=PCH,DEV=0). Empty = all outputs
+# at the same time: every analog/USB playback device plus HDMI outputs with a monitor connected.
+AMMONITE_SPLASH_CHIME_DEVICE=""
+#
+# Music loop played after the gong while the desktop is still starting (a quiz-show-style ticking
+# loop so you can tell the machine is alive). Empty = off; unset = the theme's wait_chime.
+# The loop stops the instant the desktop paints, or when PipeWire starts (so WirePlumber can open
+# the sound cards); AMMONITE_SPLASH_WAIT_KEEP_PIPEWIRE=1 keeps it going until the desktop paints.
+#AMMONITE_SPLASH_WAIT_CHIME=/usr/share/ammonite-splash/themes/default/wait.wav
+#AMMONITE_SPLASH_WAIT_KEEP_PIPEWIRE=0
+# (The systemd unit reads this file as its EnvironmentFile.)
+#
+# Shutdown / reboot (ammonite-splash-shutdown.service, enable with IndianaDell's
+# scripts/system/enable-ammonite-splash-shutdown.sh): CRT power-off animation + sound, then the display
+# is powered off (DPMS) so no shutdown text appears. no = keep the display on (black) / play no sound.
+#AMMONITE_SPLASH_SHUTDOWN_DPMS=yes
+#AMMONITE_SPLASH_SHUTDOWN_SOUND=yes

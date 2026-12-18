@@ -1,0 +1,27 @@
+[Unit]
+Description=Ammonite boot splash (Plymouth replacement)
+Documentation=file:///usr/share/doc/ammonite-splash/README.md
+DefaultDependencies=no
+After=systemd-udev-trigger.service systemd-udevd.service
+Wants=systemd-udev-trigger.service
+Before=sysinit.target shutdown.target
+Conflicts=shutdown.target
+# Never fight Plymouth for DRM master, and honour nosplash / ammonite-splash=0.
+ConditionPathExists=!/run/plymouth/pid
+ConditionKernelCommandLine=splash
+ConditionKernelCommandLine=!ammonite-splash=0
+# dracut puts this same unit in the initrd. Same name on both sides + IgnoreOnIsolate=yes = systemd
+# keeps it running through initrd-switch-root.target and switch_root (like plymouth-start.service),
+# so the real root never starts a second copy and the animation plays once.
+IgnoreOnIsolate=yes
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/default/ammonite-splash
+# Skip cleanly if the initramfs copy is already running (it survives switch_root as @ammonite-splash).
+ExecCondition=/bin/sh -c '! /usr/bin/ammonite-splash ctl ping >/dev/null 2>&1'
+ExecStart=/usr/bin/ammonite-splash --kd-graphics --vt /dev/tty1
+TimeoutStopSec=5
+
+[Install]
+WantedBy=sysinit.target

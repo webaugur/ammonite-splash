@@ -1,0 +1,13 @@
+[Unit]
+Description=Hand the Ammonite boot splash over to the display manager (drop DRM master, keep last frame)
+DefaultDependencies=no
+After=ammonite-splash.service systemd-user-sessions.service
+Before=display-manager.service gdm.service greetd.service shutdown.target
+ConditionPathExists=/run/ammonite-splash.sock
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/bin/ammonite-splash ctl deactivate
+
+[Install]
+WantedBy=graphical.target

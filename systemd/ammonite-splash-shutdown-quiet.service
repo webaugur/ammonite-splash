@@ -1,0 +1,12 @@
+[Unit]
+Description=Silence console text for the Ammonite CRT power-off (printk console level 0, systemd status off)
+Documentation=file:///usr/share/doc/ammonite-splash/README.md
+DefaultDependencies=no
+# No ordering: pulled in by ammonite-splash-shutdown.service and runs the moment shutdown starts.
+ConditionKernelCommandLine=splash
+ConditionKernelCommandLine=!ammonite-splash=0
+
+[Service]
+Type=oneshot
+ExecStart=-/usr/bin/ammonite-splash --shutdown-quiet
+TimeoutStartSec=2s
