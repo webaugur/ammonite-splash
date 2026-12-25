@@ -25,3 +25,8 @@
 - Shutdown frame: no change needed; --shutdown already falls back to /usr/share/ammonite-splash/shutdown/shutdown-desktop.png (shutdown::asset), so the ISO rewrite was redundant.
 - Conffile edits (INITRAMFS=yes, DRM_MODULES="virtio_gpu", SOUND_COMMON=yes) and the virtio_gpu modules block only fed the initrd splash, which the 2026-12-13 polish dropped on the Live ISO; not carried over. Defaults unchanged, so installed systems keep their settings.
 - Plymouth initramfs scripts: no longer deleted; plymouth.enable=0 on the Live ISO kernel command line stops plymouthd from starting (init-premount/plymouth checks it).
+
+## 2026-12-25 0.1.15-1: dracut pre-udev hook must return, not exit (webaugur/ammonite#41, webaugur/ammonite#44)
+- Problem: dracut sources hooks in /lib/dracut/hooks/pre-udev, so preload-safe-drivers.sh's bare 'exit 0' terminated dracut-pre-udev and skipped later pre-udev hooks during Live ISO boot.
+- Fix: the three 'exit 0' calls became 'return 0 2>/dev/null || exit 0' (return when sourced, exit when executed by initramfs-tools init-top). module-setup.sh is the only other sourced dracut file and already uses return; initramfs-tools hook/init-top are executed, so their exits stay.
+- Version 0.1.14 -> 0.1.15 (Cargo.toml, Cargo.lock, changelog in packaging/build-deb.sh).
