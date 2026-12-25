@@ -19,7 +19,9 @@ IgnoreOnIsolate=yes
 Type=simple
 EnvironmentFile=-/etc/default/ammonite-splash
 # Skip cleanly if the initramfs copy is already running (it survives switch_root as @ammonite-splash).
-ExecCondition=/bin/sh -c '! /usr/bin/ammonite-splash ctl ping >/dev/null 2>&1'
+# Wait up to 1 s for an initramfs copy to answer before starting another one (was patched in
+# by the Live ISO build; webaugur/ammonite#44).
+ExecCondition=/usr/lib/ammonite-splash/ammonite-splash-already-running
 ExecStart=/usr/bin/ammonite-splash --kd-graphics --vt /dev/tty1
 TimeoutStopSec=5
 

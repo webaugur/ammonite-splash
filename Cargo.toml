@@ -1,6 +1,6 @@
 [package]
 name = "ammonite-splash"
-version = "0.1.13"
+version = "0.1.14"
 edition = "2021"
 description = "Lean zero-flicker boot splash (Plymouth replacement) for Ammonite / IndianaDell"
 publish = false
