@@ -30,3 +30,7 @@
 - Problem: dracut sources hooks in /lib/dracut/hooks/pre-udev, so preload-safe-drivers.sh's bare 'exit 0' terminated dracut-pre-udev and skipped later pre-udev hooks during Live ISO boot.
 - Fix: the three 'exit 0' calls became 'return 0 2>/dev/null || exit 0' (return when sourced, exit when executed by initramfs-tools init-top). module-setup.sh is the only other sourced dracut file and already uses return; initramfs-tools hook/init-top are executed, so their exits stay.
 - Version 0.1.14 -> 0.1.15 (Cargo.toml, Cargo.lock, changelog in packaging/build-deb.sh).
+
+## 2026-12-26 0.1.16-1: ship the ExecCondition helper in the dracut initrd (webaugur/ammonite#44)
+- Problem: 0.1.14-1 (#44) gave ammonite-splash.service ExecCondition=/usr/lib/ammonite-splash/ammonite-splash-already-running, but dracut/90ammonite-splash/module-setup.sh never copied that helper into the initrd. systemd treats a missing ExecCondition executable as a failed condition and skips the unit. Tower5810 boot of 2026-12-25 16:35 EST: at 8.36 s "Unable to locate executable '/usr/lib/ammonite-splash/ammonite-splash-already-running'" and ammonite-splash.service skipped; it only started at 21.4 s from the real root. The 2026-12-25 16:12 Live ISO initrd also lacks the helper (unpacked and checked).
+- Fix: module-setup.sh install() now runs inst_simple /usr/lib/ammonite-splash/ammonite-splash-already-running. Version 0.1.15 -> 0.1.16; changelog gained one entry, so one more $(date -R) argument was added to the changelog printf (it was already one short before).

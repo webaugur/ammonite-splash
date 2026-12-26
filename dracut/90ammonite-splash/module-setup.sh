@@ -46,6 +46,9 @@ install() {
     _ammonite_conf
     local f theme="/usr/share/ammonite-splash/themes/${AMMONITE_SPLASH_THEME:-default}"
     inst_binary /usr/bin/ammonite-splash
+    # 0.1.16 (#44): ammonite-splash.service has ExecCondition=/usr/lib/ammonite-splash/ammonite-splash-already-running.
+    # Without it in the initrd, systemd cannot run the condition and skips the unit, so the initrd splash never started.
+    inst_simple /usr/lib/ammonite-splash/ammonite-splash-already-running
     inst_simple /etc/default/ammonite-splash
     case ${AMMONITE_SPLASH_THEME:-default} in /*) theme=$AMMONITE_SPLASH_THEME;; esac
     # Theme (theme.json + frames.amsa + chime.wav + wait.wav): the packed animation is read once into RAM.
