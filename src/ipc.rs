@@ -5,7 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Command { Ping, Info, Status(String), Progress(u8), Deactivate, Quit }
+pub enum Command { Ping, Info, Status(String), Progress(u8), Deactivate, DeactivateLater, Quit }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State { Running, Deactivated, Quitting }
@@ -17,7 +17,7 @@ impl State {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Effect { None, Redraw, Deactivate, Quit }
+pub enum Effect { None, Redraw, Deactivate, DeactivateLater, Quit }
 
 pub fn parse_command(line: &str) -> Result<Command, String> {
     let line = line.trim_end_matches(['\r', '\n']);
@@ -30,6 +30,7 @@ pub fn parse_command(line: &str) -> Result<Command, String> {
             .map(|v| Command::Progress(v.clamp(0.0, 100.0).round() as u8))
             .ok_or_else(|| format!("bad progress {arg:?}")),
         "deactivate" => Ok(Command::Deactivate),
+        "deactivate-later" => Ok(Command::DeactivateLater),
         "quit" => Ok(Command::Quit),
         "" => Err("empty command".into()),
         other => Err(format!("unknown command {other:?}")),
@@ -59,6 +60,10 @@ impl Controller {
                 if self.state == State::Deactivated { return ("ok deactivated".into(), Effect::None); }
                 self.state = State::Deactivated;
                 ("ok deactivated".into(), Effect::Deactivate)
+            }
+            Command::DeactivateLater => {
+                if self.state == State::Deactivated { return ("ok deactivated".into(), Effect::None); }
+                ("ok waiting for compositor".into(), Effect::DeactivateLater)
             }
             Command::Quit => { self.state = State::Quitting; ("ok quitting".into(), Effect::Quit) }
         }

@@ -1,5 +1,5 @@
 [Unit]
-Description=Hand the Ammonite boot splash over to the display manager (drop DRM master, keep last frame)
+Description=Prepare the Ammonite boot splash handoff to the display compositor
 DefaultDependencies=no
 After=ammonite-splash.service systemd-user-sessions.service
 Before=display-manager.service ammonite-autologin.service gdm.service greetd.service shutdown.target
@@ -7,7 +7,8 @@ ConditionPathExists=/run/ammonite-splash.sock
 
 [Service]
 Type=oneshot
-ExecStart=-/usr/bin/ammonite-splash ctl deactivate
+# Keep animating until GNOME Shell starts; other display managers release DRM immediately.
+ExecStart=-/usr/bin/ammonite-splash ctl deactivate-later
 
 [Install]
 WantedBy=graphical.target

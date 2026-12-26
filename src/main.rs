@@ -89,7 +89,14 @@ fn secs(v: Option<String>, d: f64) -> Duration {
 fn ctl(mut args: Vec<String>) -> ! {
     let sock = take(&mut args, "--socket").unwrap_or_else(|| DEFAULT_SOCKET.into());
     if args.is_empty() { die(USAGE); }
-    match ipc::request(Path::new(&sock), &args.join(" "), Duration::from_secs(5)) {
+    let mut command = args.join(" ");
+    let mut reply = ipc::request(Path::new(&sock), &command, Duration::from_secs(5));
+    // An older initrd splash may still be running if the initrd was not rebuilt.
+    if command == "deactivate-later" && matches!(&reply, Ok(r) if r.starts_with("err")) {
+        command = "deactivate".into();
+        reply = ipc::request(Path::new(&sock), &command, Duration::from_secs(5));
+    }
+    match reply {
         Ok(r) => { println!("{r}"); std::process::exit(if r.starts_with("ok") { 0 } else { 1 }) }
         Err(e) => die(&e),
     }

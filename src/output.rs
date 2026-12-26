@@ -42,6 +42,11 @@ pub trait Output {
     fn render(&mut self, draw: &mut dyn FnMut(&mut Canvas, bool)) -> Result<(), String>;
     /// Stop touching the display: keep the last frame scanned out and drop DRM master.
     fn deactivate(&mut self) -> Result<(), String>;
+    /// DRM can keep animating until the compositor process starts.
+    fn can_defer_handoff(&self) -> bool { false }
+    /// Update the buffer already on screen without DRM master or any mode setting.
+    fn supports_released_animation(&self) -> bool { false }
+    fn render_released(&mut self, _draw: &mut dyn FnMut(&mut Canvas, bool)) -> Result<(), String> { Ok(()) }
     /// Whether we can tell that a compositor replaced our scanout.
     fn can_detect_handoff(&self) -> bool { false }
     fn handed_off(&mut self) -> bool { false }

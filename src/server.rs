@@ -60,6 +60,57 @@ fn serve_one(mut s: UnixStream, ctl: &mut Controller) -> Effect {
     eff
 }
 
+/// GDM and the Live ISO autologin start GNOME Shell. Other display managers keep the old,
+/// immediate handoff.
+fn gnome_display_manager() -> bool {
+    if let Ok(p) = std::fs::canonicalize("/etc/systemd/system/display-manager.service") {
+        if let Some(n) = p.file_name().and_then(|n| n.to_str()) {
+            return matches!(n, "gdm.service" | "gdm3.service" | "ammonite-autologin.service");
+        }
+    }
+    std::path::Path::new("/etc/systemd/system/graphical.target.wants/ammonite-autologin.service").exists()
+}
+
+fn compositor_running() -> Option<String> {
+    let entries = std::fs::read_dir("/proc").ok()?;
+    for e in entries.flatten() {
+        let name = e.file_name();
+        if !name.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) { continue; }
+        if let Ok(comm) = std::fs::read_to_string(e.path().join("comm")) {
+            let comm = comm.trim_end();
+            if matches!(comm, "gnome-shell" | "Xorg" | "Xorg.bin" | "X" | "Xorg.wrap" | "weston" |
+                        "sway" | "kwin_wayland" | "mutter" | "cage" | "labwc" | "Hyprland") {
+                return Some(comm.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn release_display(out: &mut dyn Output, sum: &mut Summary) {
+    sum.deactivated = true;
+    match out.deactivate() {
+        Ok(()) => log!("deactivated: current frame left on screen ({} output released)", out.name()),
+        Err(e) => log!("deactivate: {e}"),
+    }
+}
+
+/// Keep drawing into the splash's own scanout buffer after DRM master has been released.
+#[allow(clippy::too_many_arguments)]
+fn animate_released(out: &mut dyn Output, r: &mut Renderer, theme: &Theme, start: Instant,
+                    last_idx: &mut Option<usize>, sum: &mut Summary, progress: Option<u8>) {
+    if !out.supports_released_animation() { return; }
+    let n = (start.elapsed().as_secs_f64() * theme.manifest.fps as f64) as u64;
+    let idx = theme.frame_for(n);
+    if *last_idx == Some(idx) { return; }
+    if let Ok(Some(px)) = r.frame(n, Duration::ZERO) {
+        match out.render_released(&mut |c, fresh| r.draw(&px, c, fresh, progress)) {
+            Ok(()) => { *last_idx = Some(idx); sum.frames += 1; }
+            Err(e) => log!("retained framebuffer: {e}"),
+        }
+    }
+}
+
 pub fn run(theme: Theme, out: &mut dyn Output, cfg: &Config, kd: Option<&KdGuard>) -> Result<Summary, String> {
     let listener = bind(&cfg.socket)?;
     let (mut w, mut h) = out.size();
@@ -84,7 +135,29 @@ pub fn run(theme: Theme, out: &mut dyn Output, cfg: &Config, kd: Option<&KdGuard
     let held_n = if looping { u64::MAX } else { len as u64 - 1 };
     let mut dirty = true;
     let mut quit = false;
+    let mut deferred: Option<Instant> = None;
+    let mut deferred_quit: Option<Instant> = None;
+    let mut last_compositor_check = Instant::now();
     while !quit && !TERM.load(Ordering::SeqCst) {
+        if let Some(t) = deferred {
+            if last_compositor_check.elapsed() >= Duration::from_millis(40) {
+                last_compositor_check = Instant::now();
+                let compositor = compositor_running();
+                if compositor.is_some() || t.elapsed() >= cfg.quit_wait {
+                    log!("releasing DRM: {}", compositor.as_deref().map(|c| format!("{c} started")).unwrap_or_else(|| "compositor wait timed out".into()));
+                    deferred = None;
+                    if ctl.state == State::Running { ctl.state = State::Deactivated; }
+                    release_display(out, &mut sum);
+                }
+            }
+        }
+        if let Some(t) = deferred_quit {
+            if out.lost() || t.elapsed() >= cfg.quit_wait {
+                if deferred.take().is_some() { release_display(out, &mut sum); }
+                quit = true;
+                break;
+            }
+        }
         let mut timeout_ms: i32 = 250;
         // Every 250 ms, even while holding the last frame: follow switch_root, and notice a vanished
         // card or a real GPU replacing the firmware framebuffer (simpledrm -> amdgpu).
@@ -141,7 +214,11 @@ pub fn run(theme: Theme, out: &mut dyn Output, cfg: &Config, kd: Option<&KdGuard
             log!("compositor owns the CRTC now; exiting");
             sum.handed_off = true;
             break;
+        } else {
+            animate_released(out, &mut r, &theme, start, &mut last_idx, &mut sum, ctl.progress);
+            if out.supports_released_animation() { timeout_ms = 30; }
         }
+        if deferred.is_some() { timeout_ms = timeout_ms.min(40); }
         let mut p = libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 };
         // SAFETY: one valid pollfd.
         unsafe { libc::poll(&mut p, 1, timeout_ms) };
@@ -150,18 +227,41 @@ pub fn run(theme: Theme, out: &mut dyn Output, cfg: &Config, kd: Option<&KdGuard
                 Effect::None => {}
                 Effect::Redraw => dirty = true,
                 Effect::Deactivate => {
-                    sum.deactivated = true;
-                    match out.deactivate() { Ok(()) => log!("deactivated: last frame left on screen ({} output released)", out.name()), Err(e) => log!("deactivate: {e}") }
+                    deferred = None;
+                    release_display(out, &mut sum);
                 }
-                Effect::Quit => { quit = true; break; }
+                Effect::DeactivateLater => {
+                    if out.can_defer_handoff() && gnome_display_manager() && compositor_running().is_none() {
+                        deferred = Some(Instant::now());
+                        last_compositor_check = Instant::now();
+                        log!("display manager starting; animation continues until the compositor starts");
+                    } else {
+                        ctl.state = State::Deactivated;
+                        release_display(out, &mut sum);
+                    }
+                }
+                Effect::Quit => {
+                    if deferred.is_some() || out.supports_released_animation() {
+                        deferred_quit = Some(Instant::now());
+                        log!("quit: continuing animation until the compositor paints (up to {:.0} s)", cfg.quit_wait.as_secs_f64());
+                    } else {
+                        quit = true;
+                        break;
+                    }
+                }
             }
         }
+    }
+    // The deferred path already waited in the main loop; do not wait a second time.
+    let waited_in_main = deferred_quit.is_some();
+    if waited_in_main && deferred.take().is_some() {
+        release_display(out, &mut sum);
     }
     sum.lost = out.lost();
     if sum.lost && sum.deactivated {
         log!("display already gone at quit; skipping the {:.1} s handoff wait", cfg.quit_wait.as_secs_f64());
     }
-    if sum.deactivated && !sum.handed_off && !sum.lost && out.can_detect_handoff() {
+    if !waited_in_main && sum.deactivated && !sum.handed_off && !sum.lost && out.can_detect_handoff() {
         // Keep our last frame (dumb buffer) on the CRTC until the compositor's first frame replaces
         // it: if we exit first, the kernel frees the buffer and the screen goes black.
         log!("quit: holding the last frame until the compositor paints (up to {:.0} s)", cfg.quit_wait.as_secs_f64());
