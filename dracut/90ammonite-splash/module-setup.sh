@@ -8,16 +8,6 @@
 # initrd-only drop-in renames the process @ammonite-splash so systemd's switch_root/shutdown
 # killing spree skips it. The splash then chroots into the real root by itself.
 
-# Common sound drivers (HDA + codecs, USB audio, VM audio): about 1-2 MB. Missing ones are skipped.
-AMMONITE_SOUND_COMMON="snd-hda-intel snd-hda-codec-generic snd-hda-codec-hdmi snd-hda-codec-atihdmi
- snd-hda-codec-intelhdmi snd-hda-codec-nvhdmi snd-hda-codec-simplehdmi snd-hda-codec-realtek
- snd-hda-codec-realtek-lib snd-hda-codec-alc269 snd-hda-codec-alc662 snd-hda-codec-alc882 snd-hda-codec-alc880
- snd-hda-codec-alc260 snd-hda-codec-alc262 snd-hda-codec-alc268 snd-hda-codec-alc861 snd-hda-codec-alc861vd
- snd-hda-codec-alc680 snd-hda-codec-conexant snd-hda-codec-idt snd-hda-codec-via snd-hda-codec-analog
- snd-hda-codec-ca0132 snd-hda-codec-cirrus snd-hda-codec-cs420x snd-hda-codec-cs8409 snd-hda-codec-senarytech
- snd-usb-audio snd-intel8x0 snd-ens1371
- snd-seq snd-seq-device"
-
 _ammonite_conf() { [ -r "${dracutsysrootdir-}/etc/default/ammonite-splash" ] && . "${dracutsysrootdir-}/etc/default/ammonite-splash"; }
 
 check() {
@@ -28,18 +18,8 @@ check() {
 }
 
 depends() {
-    echo systemd drm
+    echo systemd drm ammonite-initramfs
     return 0
-}
-
-installkernel() {
-    _ammonite_conf
-    local m mods="${AMMONITE_SPLASH_DRM_MODULES:-} ${AMMONITE_SPLASH_SOUND_MODULES:-}"
-    [ "${AMMONITE_SPLASH_SOUND_COMMON:-yes}" = yes ] && mods="$mods $AMMONITE_SOUND_COMMON"
-    for m in $mods; do
-        [ -n "$(modinfo -k "$kernel" -F filename "$m" 2>/dev/null)" ] || continue
-        hostonly='' instmods "$m"
-    done
 }
 
 install() {
@@ -69,8 +49,5 @@ install() {
     mkdir -p "$initdir$systemdsystemunitdir/ammonite-splash.service.d" "$initdir$systemdsystemunitdir/sysinit.target.wants"
     printf '[Service]\nEnvironment=AMMONITE_SPLASH_INITRD=1\n' > "$initdir$systemdsystemunitdir/ammonite-splash.service.d/initrd.conf"
     ln -sf ../ammonite-splash.service "$initdir$systemdsystemunitdir/sysinit.target.wants/ammonite-splash.service"
-    inst_multiple sh modprobe
-    # 0.1.11 (#39): preload safe display/audio/USB-HID drivers in pre-udev, before udev coldplug and
-    # before ammonite-splash.service starts. Allowlist only: never storage/RAID/HBA/ZFS drivers.
-    inst_hook pre-udev 05 "$moddir/preload-safe-drivers.sh"
+    # #40: early display, audio and USB/HID drivers belong to ammonite-initramfs.
 }

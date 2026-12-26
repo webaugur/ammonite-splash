@@ -2,7 +2,7 @@
 Description=Hand the Ammonite boot splash over to the display manager (drop DRM master, keep last frame)
 DefaultDependencies=no
 After=ammonite-splash.service systemd-user-sessions.service
-Before=display-manager.service gdm.service greetd.service shutdown.target
+Before=display-manager.service ammonite-autologin.service gdm.service greetd.service shutdown.target
 ConditionPathExists=/run/ammonite-splash.sock
 
 [Service]

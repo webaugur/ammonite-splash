@@ -1,6 +1,6 @@
 [Unit]
 Description=Terminate the Ammonite boot splash
-After=ammonite-splash.service ammonite-splash-deactivate.service display-manager.service systemd-user-sessions.service rc-local.service
+After=ammonite-splash.service ammonite-splash-deactivate.service display-manager.service ammonite-autologin.service systemd-user-sessions.service rc-local.service
 Before=getty@tty1.service
 ConditionPathExists=/run/ammonite-splash.sock
 

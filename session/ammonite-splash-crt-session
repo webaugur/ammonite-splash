@@ -143,11 +143,7 @@ class Crt(Gtk.Application):
         win.fullscreen()
         win.present()
         self.win = win
-        try:
-            os.makedirs(DONE_DIR, exist_ok=True)
-            open(DONE, "w").close()
-        except Exception as e:
-            log(f"{DONE}: {e}")
+        self.presented = time.monotonic()
         sound_on = os.environ.get("AMMONITE_SPLASH_SHUTDOWN_SOUND", "yes").lower() not in ("no", "0", "false", "off")
         if sound_on and os.path.exists(SOUND) and shutil.which("pw-play"):
             subprocess.Popen(["pw-play", SOUND], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -159,10 +155,25 @@ class Crt(Gtk.Application):
     def tick(self):
         now = time.monotonic()
         if self.start is None:
+            # #15: don't consume animation frames before the window is on screen.
+            if not self.win.get_mapped():
+                if now - self.presented < 1.0:
+                    return True
+                log("CRT window was not mapped; leaving the collapse to the late shutdown service")
+                self.win.set_visible(False)
+                self.release_inhibitor()
+                return False
             self.start = now
         i = int((now - self.start) * FPS)
         if i >= len(self.textures):
             self.pic.set_paintable(None)  # black
+            # Only a completed animation suppresses the late DRM fallback.
+            if self.textures:
+                try:
+                    os.makedirs(DONE_DIR, exist_ok=True)
+                    open(DONE, "w").close()
+                except Exception as e:
+                    log(f"{DONE}: {e}")
             self.release_inhibitor()
             log("CRT collapse finished; holding black until the session ends")
             return False

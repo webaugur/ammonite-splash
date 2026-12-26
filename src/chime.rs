@@ -266,7 +266,9 @@ pub fn spawn(opts: ChimeOpts) -> std::thread::JoinHandle<()> {
             if t0.elapsed() >= opts.wait { log!("chime: no playback PCM in /dev/snd after {:?}; skipping", opts.wait); return; }
             std::thread::sleep(Duration::from_millis(100));
         }
-        let settle_end = Instant::now() + SETTLE;
+        // #15: ammonite-initramfs loads the audio drivers before the splash. Count the time already
+        // elapsed since then, so the chime starts with the first frames instead of always waiting 1.5 s.
+        let settle_end = Instant::now() + remaining_settle();
         while Instant::now() < settle_end && t0.elapsed() < opts.wait && !CANCEL.load(Ordering::SeqCst) {
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -308,6 +310,21 @@ pub const WRITE_CHUNK: usize = 2048;
 
 /// Settle window after the first playback PCM shows up.
 pub const SETTLE: Duration = Duration::from_millis(1500);
+
+fn settle_after(now: f64, preloaded: Option<f64>) -> Duration {
+    match preloaded {
+        Some(t) if t >= 0.0 && now >= t => SETTLE.saturating_sub(Duration::from_secs_f64(now - t)),
+        _ => SETTLE,
+    }
+}
+
+fn remaining_settle() -> Duration {
+    let preloaded = std::fs::read_to_string("/run/ammonite-initramfs-preload.uptime").ok()
+        .and_then(|s| s.trim().parse::<f64>().ok());
+    let now = std::fs::read_to_string("/proc/uptime").ok()
+        .and_then(|s| s.split_whitespace().next().and_then(|v| v.parse::<f64>().ok()));
+    match now { Some(n) => settle_after(n, preloaded), None => SETTLE }
+}
 
 type PcmOpen = unsafe extern "C" fn(*mut *mut c_void, *const c_char, c_int, c_int) -> c_int;
 type SetParams = unsafe extern "C" fn(*mut c_void, c_int, c_int, c_uint, c_uint, c_int, c_uint) -> c_int;

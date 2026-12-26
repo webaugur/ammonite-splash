@@ -34,3 +34,11 @@
 ## 2026-12-26 0.1.16-1: ship the ExecCondition helper in the dracut initrd (webaugur/ammonite#44)
 - Problem: 0.1.14-1 (#44) gave ammonite-splash.service ExecCondition=/usr/lib/ammonite-splash/ammonite-splash-already-running, but dracut/90ammonite-splash/module-setup.sh never copied that helper into the initrd. systemd treats a missing ExecCondition executable as a failed condition and skips the unit. Tower5810 boot of 2026-12-25 16:35 EST: at 8.36 s "Unable to locate executable '/usr/lib/ammonite-splash/ammonite-splash-already-running'" and ammonite-splash.service skipped; it only started at 21.4 s from the real root. The 2026-12-25 16:12 Live ISO initrd also lacks the helper (unpacked and checked).
 - Fix: module-setup.sh install() now runs inst_simple /usr/lib/ammonite-splash/ammonite-splash-already-running. Version 0.1.15 -> 0.1.16; changelog gained one entry, so one more $(date -R) argument was added to the changelog printf (it was already one short before).
+
+## 2026-12-26 0.1.17-1: dracut-only splash, no duplicate preload, handoff and shutdown fixes (webaugur/ammonite#41, #40, #15)
+- Removed the initramfs-tools hook and init-top script; installed systems and the Live ISO use dracut only.
+- Removed the duplicate preload list and hook; ammonite-initramfs >= 0.2.0-1 owns early drivers and still reads existing ammonite-splash overrides.
+- Hide the VT cursor in graphics and text transitions and at shutdown; skip already elapsed audio settle time after early preload.
+- Previous shutdown (2026-12-25): ammonite-splash-shutdown-quiet.service timed out after 2 s. The quiet unit now silences the console without querying systemctl; other shutdown checks bound that query to 1 s.
+- Session CRT: start the animation clock when the window maps and write the done marker only after completion, so an interrupted animation falls back to the late DRM shutdown animation.
+- Explicit ordering against the Live ISO ammonite-autologin.service.

@@ -44,8 +44,28 @@ pub fn asset(theme_dir: &Path, name: &str) -> Option<PathBuf> {
 
 /// systemctl is-system-running says "stopping" (we are inside a shutdown transaction).
 pub fn system_stopping() -> bool {
-    std::process::Command::new("systemctl").arg("is-system-running").output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "stopping").unwrap_or(false)
+    use std::process::{Command, Stdio};
+    // #15: on 2026-12-25 the shutdown quiet service timed out after 2 s. Bound the query so a busy
+    // systemd cannot stall shutdown; if it does not answer, trust only our own shutdown service cgroups.
+    let child = Command::new("systemctl").arg("is-system-running").stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+    if let Ok(mut c) = child {
+        let t = Instant::now();
+        loop {
+            match c.try_wait() {
+                Ok(Some(_)) => {
+                    return c.wait_with_output().map(|o| String::from_utf8_lossy(&o.stdout).trim() == "stopping").unwrap_or(false);
+                }
+                Ok(None) if t.elapsed() < Duration::from_millis(1000) => std::thread::sleep(Duration::from_millis(20)),
+                _ => { let _ = c.kill(); let _ = c.wait(); break; }
+            }
+        }
+    }
+    std::fs::read_to_string("/proc/self/cgroup").map(|s| shutdown_cgroup(&s)).unwrap_or(false)
+}
+
+fn shutdown_cgroup(s: &str) -> bool {
+    s.lines().any(|l| l.ends_with("/system.slice/ammonite-splash-shutdown.service")
+        || l.ends_with("/system.slice/ammonite-splash-shutdown-quiet.service"))
 }
 
 /// /proc/sys/kernel/printk contents with console_loglevel 0: no kernel message reaches the console
@@ -59,6 +79,7 @@ pub fn printk_silenced(cur: &str) -> String {
 
 /// Silence the console for the rest of this shutdown. Nothing here survives a reboot.
 pub fn quiet_console() {
+    vt::hide_cursor(None);
     match std::fs::read_to_string("/proc/sys/kernel/printk") {
         Ok(cur) => if let Err(e) = std::fs::write("/proc/sys/kernel/printk", printk_silenced(&cur)) { log!("printk: {e}"); },
         Err(e) => log!("printk: {e}"),
@@ -70,6 +91,10 @@ pub fn quiet_console() {
 
 /// --shutdown-quiet (ammonite-splash-shutdown-quiet.service, the moment shutdown starts).
 pub fn quiet_cmd(force: bool) -> Result<(), String> {
+    // The packaged quiet unit only runs at shutdown; silencing the console needs no query to PID 1.
+    let own = std::fs::read_to_string("/proc/self/cgroup")
+        .map(|s| s.lines().any(|l| l.ends_with("/system.slice/ammonite-splash-shutdown-quiet.service"))).unwrap_or(false);
+    if own { quiet_console(); return Ok(()); }
     if !force && !system_stopping() { return Err("the system is not shutting down (use --force to test)".into()); }
     quiet_console();
     Ok(())

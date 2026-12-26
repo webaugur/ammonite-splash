@@ -5,7 +5,7 @@ DefaultDependencies=no
 # Start-at-shutdown unit: a start job ordered After= units that are stopping runs once they have stopped,
 # so the display manager, the user sessions (gnome-shell holds DRM master) and the ALSA state save are done.
 Wants=ammonite-splash-shutdown-quiet.service
-After=display-manager.service gdm.service gdm3.service greetd.service sddm.service lightdm.service
+After=display-manager.service ammonite-autologin.service gdm.service gdm3.service greetd.service sddm.service lightdm.service
 After=user.slice systemd-user-sessions.service alsa-restore.service alsa-state.service ammonite-splash.service
 Before=systemd-poweroff.service systemd-reboot.service systemd-halt.service systemd-kexec.service final.target
 ConditionKernelCommandLine=splash
