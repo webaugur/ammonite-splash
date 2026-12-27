@@ -130,6 +130,7 @@ pub fn run(theme: Theme, out: &mut dyn Output, cfg: &Config, kd: Option<&KdGuard
     let mut sum = Summary::default();
     let mut chime = cfg.chime.clone();
     let mut chime_thread: Option<std::thread::JoinHandle<()>> = None;
+    r.prebuffer(Duration::from_millis(200));
     let start = Instant::now();
     let mut last_idx: Option<usize> = None;
     let held_n = if looping { u64::MAX } else { len as u64 - 1 };
@@ -138,6 +139,11 @@ pub fn run(theme: Theme, out: &mut dyn Output, cfg: &Config, kd: Option<&KdGuard
     let mut deferred: Option<Instant> = None;
     let mut deferred_quit: Option<Instant> = None;
     let mut last_compositor_check = Instant::now();
+    let publish_handoff = cfg.socket == std::path::Path::new(crate::DEFAULT_SOCKET) && out.name() != "headless";
+    let handoff_busy = std::sync::Arc::new(AtomicBool::new(false));
+    let mut last_handoff_save: Option<Instant> = None;
+    let mut last_presented: Option<Instant> = None;
+    let mut startup_stalls = 0u32;
     while !quit && !TERM.load(Ordering::SeqCst) {
         if let Some(t) = deferred {
             if last_compositor_check.elapsed() >= Duration::from_millis(40) {
@@ -196,7 +202,20 @@ pub fn run(theme: Theme, out: &mut dyn Output, cfg: &Config, kd: Option<&KdGuard
                 };
                 if let Some(px) = px {
                     match out.render(&mut |c, fresh| r.draw(&px, c, fresh, prog)) {
-                        Ok(()) => { sum.frames += 1; dirty = false; }
+                        Ok(()) => {
+                            sum.frames += 1; dirty = false;
+                            let now = Instant::now();
+                            if start.elapsed() < Duration::from_secs(3) {
+                                if let Some(prev) = last_presented {
+                                    let gap = now.duration_since(prev);
+                                    if gap >= Duration::from_millis(150) {
+                                        startup_stalls += 1;
+                                        log!("intro frame gap {:.0} ms at frame {idx}", gap.as_secs_f64() * 1000.0);
+                                    }
+                                }
+                            }
+                            last_presented = Some(now);
+                        }
                         Err(e) if out.lost() => { log!("render: {e}; looking for a new display"); dirty = true; last_idx = None; }
                         Err(e) => return Err(e),
                     }
@@ -217,6 +236,27 @@ pub fn run(theme: Theme, out: &mut dyn Output, cfg: &Config, kd: Option<&KdGuard
         } else {
             animate_released(out, &mut r, &theme, start, &mut last_idx, &mut sum, ctl.progress);
             if out.supports_released_animation() { timeout_ms = 30; }
+        }
+        // Give GNOME Shell a copy of the splash frame so it can crossfade to the desktop.
+        // Encoding runs off the animation thread and starts when the compositor starts.
+        if publish_handoff && sum.deactivated && !out.lost()
+            && last_handoff_save.map_or(true, |t| t.elapsed() >= Duration::from_secs(2))
+            && !handoff_busy.load(Ordering::SeqCst) {
+            if let Some(px) = r.last() {
+                last_handoff_save = Some(Instant::now());
+                let (sw, sh) = out.size();
+                let rect = r.rect();
+                let bg = crate::scale::xrgb(theme.background);
+                let busy = handoff_busy.clone();
+                busy.store(true, Ordering::SeqCst);
+                std::thread::spawn(move || {
+                    let pixels = compose_handoff(&px, rect, sw, sh, bg);
+                    if let Err(e) = save_handoff(std::path::Path::new(HANDOFF_FRAME), sw, sh, &pixels) {
+                        log!("handoff frame: {e}");
+                    }
+                    busy.store(false, Ordering::SeqCst);
+                });
+            }
         }
         if deferred.is_some() { timeout_ms = timeout_ms.min(40); }
         let mut p = libc::pollfd { fd: listener.as_raw_fd(), events: libc::POLLIN, revents: 0 };
@@ -287,6 +327,49 @@ pub fn run(theme: Theme, out: &mut dyn Output, cfg: &Config, kd: Option<&KdGuard
         if TERM.load(Ordering::SeqCst) { chime::cancel(); }
         let _ = h.join();
     }
+    if startup_stalls > 0 { log!("intro: {startup_stalls} frame gap(s) of 150 ms or more"); }
     log!("exit: {} frames presented, deactivated={}, handed_off={}, display_reopened={}, lost={}", sum.frames, sum.deactivated, sum.handed_off, sum.reopened, sum.lost);
     Ok(sum)
+}
+
+/// World-readable copy of the splash frame for the desktop extension's crossfade.
+pub const HANDOFF_FRAME: &str = "/run/ammonite-splash-handoff.png";
+
+pub fn compose_handoff(px: &[u32], rect: crate::scale::Rect, w: u32, h: u32, bg: u32) -> Vec<u32> {
+    let mut pixels = vec![bg; w as usize * h as usize];
+    let mut c = crate::output::Canvas { w, h, stride: w as usize, pixels: &mut pixels };
+    c.blit(px, rect.w, rect.h, rect.x, rect.y);
+    pixels
+}
+
+pub fn save_handoff(path: &std::path::Path, w: u32, h: u32, pixels: &[u32]) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = path.with_extension("png.tmp");
+    let result = (|| {
+        crate::output::write_png(&tmp, w, h, pixels)?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    })();
+    if result.is_err() { let _ = std::fs::remove_file(&tmp); }
+    result
+}
+
+#[cfg(test)]
+mod handoff_frame_tests {
+    use super::*;
+    #[test]
+    fn handoff_frame_is_a_readable_full_screen_png() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ammonite-handoff-frame-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("frame.png");
+        let rect = crate::scale::Rect { x: 1, y: 0, w: 2, h: 1 };
+        let px = compose_handoff(&[0x00ff0000, 0x0000ff00], rect, 4, 1, 0);
+        assert_eq!(px, vec![0, 0x00ff0000, 0x0000ff00, 0]);
+        save_handoff(&path, 4, 1, &px).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o644);
+        let img = crate::theme::decode_png(&path).unwrap();
+        assert_eq!((img.w, img.h), (4, 1));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -211,7 +211,7 @@ pub fn hdmi_index(info_id: &str, dev: u32) -> u32 {
     if dev == 3 { 0 } else if dev >= 7 { dev - 6 } else { 0 }
 }
 
-fn read_pcms() -> Vec<Pcm> {
+pub(crate) fn read_pcms() -> Vec<Pcm> {
     let mut out = Vec::new();
     for e in std::fs::read_dir("/dev/snd").into_iter().flatten().flatten() {
         let Some((card, dev)) = parse_playback_pcm(&e.file_name().to_string_lossy()) else { continue };
@@ -284,7 +284,7 @@ pub fn spawn(opts: ChimeOpts) -> std::thread::JoinHandle<()> {
                         log!("chime: played {} ({:.1}s) on {} after {:.1} s", opts.path.display(), wav.duration_secs(), played.join(", "), t0.elapsed().as_secs_f64());
                         if PIPEWIRE_UP.load(Ordering::SeqCst) && !STOP_WAIT.load(Ordering::SeqCst) && !CANCEL.load(Ordering::SeqCst) {
                             if let Some(w) = wait_wav.as_ref() {
-                                continue_through_pipewire(w, WAIT_POSITION.load(Ordering::SeqCst));
+                                continue_through_pipewire(w, WAIT_POSITION.load(Ordering::SeqCst), opts.device.as_deref());
                             }
                         }
                         return;
@@ -328,7 +328,25 @@ fn remaining_settle() -> Duration {
         .and_then(|s| s.trim().parse::<f64>().ok());
     let now = std::fs::read_to_string("/proc/uptime").ok()
         .and_then(|s| s.split_whitespace().next().and_then(|v| v.parse::<f64>().ok()));
+    let preloaded = preloaded.or_else(|| now.and_then(|n| {
+        // An older initrd may not leave the marker. After switch_root, use the age of the
+        // sound-card control nodes, which exist since the cards were registered.
+        if std::path::Path::new("/etc/initrd-release").exists() { return None; }
+        sound_cards_age().map(|age| (n - age).max(0.0))
+    }));
     match now { Some(n) => settle_after(n, preloaded), None => SETTLE }
+}
+
+fn sound_cards_age() -> Option<f64> {
+    let mut newest = None::<std::time::SystemTime>;
+    for e in std::fs::read_dir("/dev/snd").ok()?.flatten() {
+        if e.file_name().to_string_lossy().starts_with("controlC") {
+            if let Ok(t) = e.metadata().and_then(|m| m.modified()) {
+                newest = Some(newest.map_or(t, |n| n.max(t)));
+            }
+        }
+    }
+    newest?.elapsed().ok().map(|d| d.as_secs_f64())
 }
 
 type PcmOpen = unsafe extern "C" fn(*mut *mut c_void, *const c_char, c_int, c_int) -> c_int;
@@ -488,117 +506,16 @@ fn pipewire_user() -> Option<(u32, u32)> {
     candidates.first().map(|&(_, uid, gid)| (uid, gid))
 }
 
-fn wireplumber_running(uid: u32) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let Ok(entries) = std::fs::read_dir("/proc") else { return false };
-    entries.flatten().any(|e| {
-        let p = e.path();
-        std::fs::read_to_string(p.join("comm")).map(|c| c.trim_end() == "wireplumber").unwrap_or(false)
-            && std::fs::metadata(&p).map(|m| m.uid() == uid).unwrap_or(false)
-    })
-}
-
 /// The hardware PCMs are already closed. Play the remaining wait music as a client of the
-/// user's PipeWire, so WirePlumber owns the cards and the sound lasts until the desktop paints.
-fn continue_through_pipewire(w: &Wav, position: u64) {
-    use std::os::unix::io::AsRawFd;
-    use std::os::unix::process::CommandExt;
-    use std::process::{Command, Stdio};
-
-    let done = || STOP_WAIT.load(Ordering::SeqCst) || CANCEL.load(Ordering::SeqCst);
+/// user's PipeWire, on every output the ALSA chime used, until the desktop paints.
+fn continue_through_pipewire(w: &Wav, position: u64, device: Option<&str>) {
     if w.samples.is_empty() || w.channels == 0 { return; }
-    if !std::path::Path::new("/usr/bin/pw-play").exists() {
-        log!("chime: pw-play is not installed; wait music ends at PipeWire startup");
+    if !std::path::Path::new("/usr/bin/pw-play").exists() || !std::path::Path::new("/usr/bin/pw-dump").exists() {
+        log!("chime: pw-play or pw-dump is not installed; wait music ends at PipeWire startup");
         return;
     }
     let Some((uid, gid)) = pipewire_user() else { return };
-    let ready = Instant::now();
-    while !wireplumber_running(uid) && ready.elapsed() < Duration::from_secs(3) && !done() {
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    if done() { return; }
-
-    let args = ["--raw".to_string(), "--format".into(), "s16".into(),
-                "--rate".into(), w.rate.to_string(), "--channels".into(), w.channels.to_string(),
-                "--latency".into(), "100ms".into(), "-".into()];
-    let mut c;
-    // SAFETY: geteuid has no preconditions.
-    if unsafe { libc::geteuid() } == 0 && uid != 0 {
-        c = Command::new("/usr/bin/setpriv");
-        c.arg(format!("--reuid={uid}")).arg(format!("--regid={gid}")).arg("--clear-groups")
-         .arg("--").arg("/usr/bin/pw-play");
-    } else {
-        c = Command::new("/usr/bin/pw-play");
-    }
-    let runtime = format!("/run/user/{uid}");
-    c.args(args.iter())
-     .env("XDG_RUNTIME_DIR", &runtime)
-     .env_remove("PIPEWIRE_CONFIG_DIR")
-     .current_dir("/")
-     .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
-    // SAFETY: only async-signal-safe prctl is called between fork and exec.
-    unsafe {
-        c.pre_exec(|| {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-            Ok(())
-        });
-    }
-    let mut child = match c.spawn() {
-        Ok(c) => c,
-        Err(e) => { log!("chime: could not start PipeWire playback: {e}"); return; }
-    };
-    let mut input = child.stdin.take().unwrap();
-    let fd = input.as_raw_fd();
-    // SAFETY: fd belongs to input and remains open.
-    unsafe {
-        let flags = libc::fcntl(fd, libc::F_GETFL);
-        if flags >= 0 { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK); }
-        // Keep only a small amount of audio queued so the sound stops with the desktop.
-        libc::fcntl(fd, libc::F_SETPIPE_SZ, 4096);
-    }
-    log!("chime: continuing wait music through PipeWire for uid {uid}");
-    let ch = w.channels as usize;
-    let frames = w.samples.len() / ch;
-    let mut pos = (position as usize) % frames.max(1);
-    let started = Instant::now();
-    let mut written_frames = 0u64;
-    let mut failed = false;
-    while !done() {
-        if matches!(child.try_wait(), Ok(Some(_))) { failed = true; break; }
-        let n = (frames - pos).min(1024);
-        let mut bytes = Vec::with_capacity(n * ch * 2);
-        for sample in &w.samples[pos * ch..(pos + n) * ch] {
-            bytes.extend_from_slice(&sample.to_le_bytes());
-        }
-        // PIPE_BUF is 4096 bytes; write complete frames in smaller pieces.
-        let mut off = 0;
-        while off < bytes.len() && !done() {
-            let end = (off + 2048).min(bytes.len());
-            // SAFETY: bytes[off..end] is valid for the duration of write.
-            let rc = unsafe { libc::write(fd, bytes[off..].as_ptr() as *const c_void, end - off) };
-            if rc > 0 {
-                off += rc as usize;
-            } else {
-                let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-                if rc < 0 && (err == libc::EAGAIN || err == libc::EINTR) {
-                    if matches!(child.try_wait(), Ok(Some(_))) { failed = true; break; }
-                    std::thread::sleep(Duration::from_millis(10));
-                } else {
-                    failed = true;
-                    break;
-                }
-            }
-        }
-        if failed { break; }
-        pos = (pos + n) % frames;
-        written_frames += n as u64;
-    }
-    drop(input);
-    let _ = child.kill();
-    let _ = child.wait();
-    log!("chime: PipeWire wait music ended after {:.1} s ({:.1} s queued){}",
-         started.elapsed().as_secs_f64(), written_frames as f64 / w.rate.max(1) as f64,
-         if failed { "; PipeWire player exited" } else { "" });
+    crate::pipewire::play(w, position, uid, gid, device);
 }
 
 #[cfg(test)]

@@ -11,11 +11,13 @@ use std::time::{Duration, Instant};
 type Frame = Arc<Vec<u32>>;
 
 /// nice value for the frame prefetch threads (normal is 0; higher = lower priority).
-pub const PREFETCH_NICE: libc::c_int = 10;
+/// Normal priority: at nice 10 the intro stalled while the rest of the boot and the chime
+/// started. Chime writer threads still run above these at -5.
+pub const PREFETCH_NICE: libc::c_int = 0;
 
 struct Cache { frames: HashMap<usize, Frame>, used: usize, budget: usize }
 
-struct PState { next: u64, shown: u64, ready: HashMap<u64, Frame>, errors: Vec<String>, stop: bool }
+struct PState { next: u64, shown: u64, ready: HashMap<u64, Frame>, errors: Vec<String>, stop: bool, delivered: Option<u64> }
 
 struct Shared {
     theme: Theme,
@@ -71,7 +73,10 @@ fn worker(s: Arc<Shared>) {
         let res = s.build(s.index(n));
         let mut st = s.st.lock().unwrap();
         match res {
-            Ok(f) => { if n >= st.shown { st.ready.insert(n, f); } }
+            Ok(f) => {
+                // Keep a slightly late frame: showing it is better than holding the screen still.
+                if n >= st.shown || st.delivered.map_or(true, |d| n > d) { st.ready.insert(n, f); }
+            }
             Err(e) => st.errors.push(e),
         }
         s.cv.notify_all();
@@ -97,11 +102,10 @@ impl Renderer {
         let s = Arc::new(Shared {
             theme, rect, window: (threads as u64 * 2).max(4),
             cache: Mutex::new(Cache { frames: HashMap::new(), used: 0, budget: cache_budget_bytes }),
-            st: Mutex::new(PState { next: 0, shown: 0, ready: HashMap::new(), errors: Vec::new(), stop: false }),
+            st: Mutex::new(PState { next: 0, shown: 0, ready: HashMap::new(), errors: Vec::new(), stop: false, delivered: None }),
             cv: Condvar::new(),
         });
-        // Decode/scale threads run at a lower priority than the chime writer threads and the
-        // boot itself, so heavy frame prefetching during the busy initrd window cannot starve audio.
+        // Decode/scale threads run at normal priority, below the chime writer threads.
         let workers = (0..threads).map(|_| { let s = s.clone(); std::thread::spawn(move || {
             // SAFETY: setpriority on the calling thread (who = 0 = self on Linux); failure is ignored.
             unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, PREFETCH_NICE); }
@@ -123,22 +127,54 @@ impl Renderer {
         {
             let mut st = s.st.lock().unwrap();
             st.shown = n;
-            st.ready.retain(|&k, _| k >= n);
+            let delivered = st.delivered;
+            st.ready.retain(|&k, _| k >= n || (delivered.map_or(false, |d| k > d) && n - k <= 24));
             if st.next < n { st.next = n; }
             s.cv.notify_all();
             let deadline = Instant::now() + wait;
             loop {
                 if let Some(e) = st.errors.pop() { return Err(e); }
-                if let Some(f) = st.ready.get(&n) { let f = f.clone(); drop(st); self.last = Some(f.clone()); return Ok(Some(f)); }
+                if let Some(f) = st.ready.get(&n) {
+                    let f = f.clone();
+                    st.delivered = Some(n);
+                    st.ready.retain(|&k, _| k >= n);
+                    drop(st);
+                    self.last = Some(f.clone());
+                    return Ok(Some(f));
+                }
                 let now = Instant::now();
                 if now >= deadline { break; }
                 st = s.cv.wait_timeout(st, deadline - now).unwrap().0;
             }
+            if self.last.is_some() {
+                let late = st.ready.keys().copied().filter(|&k| k < n && st.delivered.map_or(false, |d| k > d)).max();
+                if let Some(k) = late {
+                    let f = st.ready[&k].clone();
+                    st.delivered = Some(k);
+                    st.ready.retain(|&j, _| j > k);
+                    drop(st);
+                    self.last = Some(f.clone());
+                    return Ok(Some(f));
+                }
+                return Ok(None);
+            }
         }
-        if self.last.is_some() { return Ok(None); }
         let f = s.build(s.index(n))?;
+        s.st.lock().unwrap().delivered = Some(n);
         self.last = Some(f.clone());
         Ok(Some(f))
+    }
+
+    /// Give the intro a small decoded buffer before the animation clock starts.
+    pub fn prebuffer(&mut self, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        let want = (self.s.theme.len() as u64).min(4);
+        let mut st = self.s.st.lock().unwrap();
+        while (st.ready.len() as u64) < want && st.errors.is_empty() {
+            let now = Instant::now();
+            if now >= deadline { break; }
+            st = self.s.cv.wait_timeout(st, deadline - now).unwrap().0;
+        }
     }
 
     /// The most recently shown frame (for redraws, e.g. a progress update, while the next is late).
@@ -171,5 +207,50 @@ impl Drop for Renderer {
         self.s.st.lock().unwrap().stop = true;
         self.s.cv.notify_all();
         for w in self.workers.drain(..) { let _ = w.join(); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_completed_frame_is_shown_instead_of_freezing() {
+        let dir = std::env::temp_dir().join(format!("ammonite-render-late-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..4 {
+            crate::output::write_png(&dir.join(format!("{i}.png")), 4, 4, &[i * 40; 16]).unwrap();
+        }
+        std::fs::write(dir.join("theme.json"), r##"{"name":"t","fps":24,"loop":false,"frames":["0.png","1.png","2.png","3.png"]}"##).unwrap();
+        let theme = Theme::load(&dir).unwrap();
+        let mut r = Renderer::new(theme, 4, 4, 1 << 20).unwrap();
+        r.prebuffer(Duration::from_secs(2));
+        // Stop the workers so the test controls exactly which frames are ready.
+        {
+            let mut st = r.s.st.lock().unwrap();
+            st.stop = true;
+            r.s.cv.notify_all();
+        }
+        for w in r.workers.drain(..) { w.join().unwrap(); }
+        let first: Frame = Arc::new(vec![0; 16]);
+        let second: Frame = Arc::new(vec![1; 16]);
+        {
+            let mut st = r.s.st.lock().unwrap();
+            st.ready.clear();
+            st.ready.insert(0, first.clone());
+            st.ready.insert(1, second.clone());
+        }
+        assert!(Arc::ptr_eq(&r.frame(0, Duration::ZERO).unwrap().unwrap(), &first));
+        // Frame 3 is not ready, but frame 1 finished late: advance to it.
+        assert!(Arc::ptr_eq(&r.frame(3, Duration::ZERO).unwrap().unwrap(), &second));
+        // Nothing newer: keep the previous frame.
+        assert!(r.frame(3, Duration::ZERO).unwrap().is_none());
+        drop(r);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn prefetch_is_not_lowered_below_normal_priority() {
+        assert_eq!(PREFETCH_NICE, 0);
     }
 }
